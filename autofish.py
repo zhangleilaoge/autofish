@@ -156,7 +156,7 @@ def grab_window(hwnd):
     return np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 4)[:, :, :3][:, :, ::-1].copy()
 
 def cast_bar_active(hwnd):
-    """Detect the fishing channel bar: a long contiguous orange run near bottom-center."""
+    """Detect the fishing channel bar: a long contiguous run of its exact orange."""
     img = grab_window(hwnd)
     if img is None:
         return True  # can't verify, assume ok
@@ -165,8 +165,9 @@ def cast_bar_active(hwnd):
     x0, x1 = int(0.30 * w), int(0.70 * w)
     roi = img[y0:y1, x0:x1].astype(int)
     r_, g_, b_ = roi[..., 0], roi[..., 1], roi[..., 2]
-    orange = (r_ > 110) & (g_ > 45) & (g_ < 170) & (b_ < 70) & (r_ > g_ + 25)
-    if orange.sum() < 200:
+    # channel bar is pure saturated orange (255,125,10); beach sand is muted
+    orange = (r_ > 230) & (g_ > 90) & (g_ < 170) & (b_ < 50) & (r_ > g_ + 80)
+    if orange.sum() < 100:
         return False
     # max contiguous run per row; the channel bar is a long horizontal strip,
     # action-bar icons are short isolated segments
@@ -179,6 +180,27 @@ def cast_bar_active(hwnd):
         if mx >= 120:
             return True
     return False
+
+def char_select_active(hwnd):
+    """Detect the character-select screen via the dark-red Enter-World button.
+    The button is one solid block; in-world red pixels are fragmented icons."""
+    img = grab_window(hwnd)
+    if img is None:
+        return False
+    h, w = img.shape[:2]
+    y0, y1 = int(0.90 * h), int(0.96 * h)
+    x0, x1 = int(0.40 * w), int(0.60 * w)
+    roi = img[y0:y1, x0:x1].astype(int)
+    r_, g_, b_ = roi[..., 0], roi[..., 1], roi[..., 2]
+    red = (r_ > 70) & (r_ < 170) & (g_ < 40) & (b_ < 40)
+    # erode 3x3 twice: only a solid block (the button) survives
+    m = red
+    for _ in range(2):
+        m = (m & np.roll(m, 1, 0) & np.roll(m, -1, 0)
+             & np.roll(m, 1, 1) & np.roll(m, -1, 1)
+             & np.roll(np.roll(m, 1, 0), 1, 1) & np.roll(np.roll(m, -1, 0), -1, 1)
+             & np.roll(np.roll(m, 1, 0), -1, 1) & np.roll(np.roll(m, -1, 0), 1, 1))
+    return int(m.sum()) >= 100
 
 def screenshot(hwnd, name):
     arr = grab_window(hwnd)
@@ -302,6 +324,12 @@ def main():
             return False
 
         while not stop["flag"]:
+            # character-select screen: press Enter to re-enter the world
+            if char_select_active(hwnd):
+                log("character-select screen detected, pressing Enter to enter world")
+                press_key(hwnd, 0x0D, 0x1C)
+                drain(15.0)
+                continue
             # periodic maintenance between casts (channel is down here)
             now = time.time()
             if now >= next_lure:
@@ -321,6 +349,10 @@ def main():
                     if cast_bar_active(hwnd):
                         break
                     log(f"[{time.time()-t0:7.1f}s] cast not detected, retry {attempt+1}/3")
+            if not cast_bar_active(hwnd):
+                log(f"[{time.time()-t0:7.1f}s] no channel, wait and retry")
+                drain(5.0)
+                continue
             baseline_hf.clear()
             baseline_mf.clear()
             hit = wait_bite(CAST_TIMEOUT)
