@@ -185,7 +185,10 @@ def screenshot(hwnd, name):
     if arr is None:
         return
     from PIL import Image
-    Image.fromarray(arr[::2, ::2]).save(SHOT_DIR / name)
+    try:
+        Image.fromarray(arr[::2, ::2]).save(SHOT_DIR / name)
+    except OSError:
+        pass
 
 # ---------- audio detection ----------
 
@@ -247,11 +250,14 @@ def main():
             import wave
             data = np.concatenate([np.asarray(a).flatten() for a in ring])
             pcm = np.int16(np.clip(data / (np.abs(data).max() + 1e-9), -1, 1) * 32767)
-            with wave.open(str(SHOT_DIR / f"{name}.wav"), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(SR)
-                w.writeframes(pcm.tobytes())
+            try:
+                with wave.open(str(SHOT_DIR / f"{name}.wav"), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(SR)
+                    w.writeframes(pcm.tobytes())
+            except OSError:
+                pass
 
         def dump_timeout_evidence():
             name = f"timeout_{time.strftime('%H%M%S')}"
