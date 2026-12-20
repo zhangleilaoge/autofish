@@ -36,7 +36,7 @@ CONFIRM_FRAMES = 3  # splash must persist ~140ms; clicks are 1 frame
 CAST_TIMEOUT = 31.0   # max wait for a bite (channel 30s)
 REEL_SETTLE = 2.5     # pause after reeling before recast
 GAME_TITLE = "魔兽世界"
-LURE_INTERVAL = 270.0   # re-apply lure well before any duration (5m/10m) expires
+LURE_INTERVAL = 570.0   # nightcrawler lasts 10 min here; re-apply every 9.5 min
 AFK_MIN, AFK_MAX = 270.0, 330.0  # anti-AFK jump every ~5 min
 if getattr(sys, "frozen", False):
     _BASE = Path(sys.executable).parent
@@ -126,7 +126,8 @@ def chat_command(hwnd, text):
 
 def apply_lure(hwnd):
     """Apply Nightcrawlers to the main-hand weapon via slash commands.
-    The application itself is a ~5s channel: wait for it, never interrupt."""
+    The application itself is a ~5s channel: wait for it, never interrupt.
+    Returns True when the channel was seen and completed."""
     log("applying lure (nightcrawlers)")
     click_world(hwnd)  # clear any stuck text focus first
     chat_command(hwnd, "/use 夜色虫")
@@ -135,11 +136,12 @@ def apply_lure(hwnd):
     time.sleep(1.0)
     if not cast_bar_active(hwnd):
         log("WARNING: no lure cast bar seen - nightcrawlers left in bags?")
-        return
+        return False
     deadline = time.time() + 8.0
     while time.time() < deadline and cast_bar_active(hwnd):
         time.sleep(0.5)
     log("lure applied")
+    return True
 
 def anti_afk(hwnd):
     """Small activity to reset the server idle timer: two quick jumps."""
@@ -281,7 +283,9 @@ def main():
     catches = 0
     casts = 0
     t0 = time.time()
-    next_lure = t0 + 8.0  # apply lure soon after start, then every LURE_INTERVAL
+    next_lure = t0 + 8.0     # apply lure soon after start, then every LURE_INTERVAL
+    lure_applied_at = None   # last successful application
+    lure_log_at = 0.0        # next "remaining time" log line
     next_afk = t0 + random.uniform(AFK_MIN, AFK_MAX)
     stop = {"flag": False}
     keyboard.on_press_key("f12", lambda e: stop.__setitem__("flag", True))
@@ -355,9 +359,16 @@ def main():
             # periodic maintenance between casts (channel is down here)
             now = time.time()
             if now >= next_lure:
-                apply_lure(hwnd)
-                next_lure = now + LURE_INTERVAL
+                if apply_lure(hwnd):
+                    lure_applied_at = time.time()
+                    next_lure = now + LURE_INTERVAL
+                else:
+                    next_lure = now + 60.0  # maybe out of worms; retry soon
                 drain(0.5)
+            if lure_applied_at and now >= lure_log_at:
+                lure_log_at = now + 60.0
+                remaining = LURE_INTERVAL - (now - lure_applied_at)
+                log(f"lure ~{max(0, int(remaining))}s left")
             if now >= next_afk:
                 anti_afk(hwnd)
                 next_afk = time.time() + random.uniform(AFK_MIN, AFK_MAX)
