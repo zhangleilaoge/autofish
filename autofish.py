@@ -36,7 +36,7 @@ CONFIRM_FRAMES = 3  # splash must persist ~140ms; clicks are 1 frame
 CAST_TIMEOUT = 31.0   # max wait for a bite (channel 30s)
 REEL_SETTLE = 2.5     # pause after reeling before recast
 GAME_TITLE = "魔兽世界"
-LURE_INTERVAL = 600.0   # nightcrawlers last 10 min; re-apply when expired
+LURE_INTERVAL = 270.0   # re-apply lure well before any duration (5m/10m) expires
 AFK_MIN, AFK_MAX = 270.0, 330.0  # anti-AFK jump every ~5 min
 if getattr(sys, "frozen", False):
     _BASE = Path(sys.executable).parent
@@ -125,11 +125,21 @@ def chat_command(hwnd, text):
     time.sleep(0.2)
 
 def apply_lure(hwnd):
-    """Apply Nightcrawlers to the main-hand weapon via slash commands."""
+    """Apply Nightcrawlers to the main-hand weapon via slash commands.
+    The application itself is a ~5s channel: wait for it, never interrupt."""
     log("applying lure (nightcrawlers)")
+    click_world(hwnd)  # clear any stuck text focus first
     chat_command(hwnd, "/use 夜色虫")
-    time.sleep(0.4)
+    time.sleep(0.8)
     chat_command(hwnd, "/use 16")
+    time.sleep(1.0)
+    if not cast_bar_active(hwnd):
+        log("WARNING: no lure cast bar seen - nightcrawlers left in bags?")
+        return
+    deadline = time.time() + 8.0
+    while time.time() < deadline and cast_bar_active(hwnd):
+        time.sleep(0.5)
+    log("lure applied")
 
 def anti_afk(hwnd):
     """Small activity to reset the server idle timer: two quick jumps."""
