@@ -5,6 +5,7 @@ Hotkeys: F12 = stop.
 """
 import ctypes
 import ctypes.wintypes as W
+import random
 import sys
 import time
 import warnings
@@ -34,11 +35,14 @@ MF_REL = 5.0
 CAST_TIMEOUT = 31.0   # max wait for a bite (channel 30s)
 REEL_SETTLE = 2.5     # pause after reeling before recast
 GAME_TITLE = "魔兽世界"
+LURE_INTERVAL = 600.0   # nightcrawlers last 10 min; re-apply when expired
+AFK_MIN, AFK_MAX = 720.0, 1080.0  # anti-AFK jump every 12-18 min
 if getattr(sys, "frozen", False):
     _BASE = Path(sys.executable).parent
+    _DATA = Path(r"F:\project\autofish\autofish_data")  # keep all runtime data in the project
 else:
     _BASE = Path(__file__).parent
-_DATA = _BASE / "autofish_data"
+    _DATA = _BASE / "autofish_data"
 SHOT_DIR = _DATA / "shots"
 SHOT_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = _DATA / "autofish.log"
@@ -84,12 +88,40 @@ def force_foreground(hwnd):
     user32.AttachThreadInput(cur, fg_tid, False)
     user32.AttachThreadInput(cur, tgt_tid, False)
 
+def press_key(hwnd, vk, scan, hold=0.05):
+    """PostMessage a key to the game window (client ignores SendInput)."""
+    user32.PostMessageW(hwnd, 0x0100, vk, (scan << 16) | 1)
+    time.sleep(hold)
+    user32.PostMessageW(hwnd, 0x0101, vk, (scan << 16) | 1 | 0xC0000000)
+    time.sleep(0.05)
+
 def press_0(hwnd):
-    """PostMessage '0' to the game window (client ignores SendInput)."""
-    user32.PostMessageW(hwnd, 0x0100, 0x30, (0x0B << 16) | 1)
-    time.sleep(0.05)
-    user32.PostMessageW(hwnd, 0x0101, 0x30, (0x0B << 16) | 1 | 0xC0000000)
-    time.sleep(0.05)
+    press_key(hwnd, 0x30, 0x0B)
+
+def chat_command(hwnd, text):
+    """Type a slash command into the game chat via WM_CHAR and submit it."""
+    press_key(hwnd, 0x0D, 0x1C)          # Enter: open chat editbox
+    time.sleep(0.3)
+    for ch in text:
+        user32.PostMessageW(hwnd, 0x0102, ord(ch), 0)  # WM_CHAR
+        time.sleep(0.02)
+    time.sleep(0.15)
+    press_key(hwnd, 0x0D, 0x1C)          # Enter: send (editbox closes itself)
+    time.sleep(0.2)
+
+def apply_lure(hwnd):
+    """Apply Nightcrawlers to the main-hand weapon via slash commands."""
+    log("applying lure (nightcrawlers)")
+    chat_command(hwnd, "/use 夜色虫")
+    time.sleep(0.4)
+    chat_command(hwnd, "/use 16")
+
+def anti_afk(hwnd):
+    """Small activity to reset the server idle timer: two quick jumps."""
+    log("anti-afk jump")
+    press_key(hwnd, 0x20, 0x39)
+    time.sleep(0.4)
+    press_key(hwnd, 0x20, 0x39)
 
 def grab_window(hwnd):
     """Capture window pixels (PrintWindow). Returns RGB ndarray or None."""
@@ -177,17 +209,32 @@ def main():
     catches = 0
     casts = 0
     t0 = time.time()
+    next_lure = t0 + LURE_INTERVAL  # don't overwrite a fresh buff at startup
+    next_afk = t0 + random.uniform(AFK_MIN, AFK_MAX)
     stop = {"flag": False}
     keyboard.on_press_key("f12", lambda e: stop.__setitem__("flag", True))
 
     with mic.recorder(samplerate=SR, channels=1, blocksize=FRAME) as rec:
         rec.record(numframes=SR)  # warm-up
+        ring = deque(maxlen=int(35 * SR / FRAME))  # last ~35s of audio
+
+        def dump_timeout_evidence():
+            import wave
+            data = np.concatenate([np.asarray(a).flatten() for a in ring])
+            pcm = np.int16(np.clip(data / (np.abs(data).max() + 1e-9), -1, 1) * 32767)
+            name = f"timeout_{time.strftime('%H%M%S')}"
+            with wave.open(str(SHOT_DIR / f"{name}.wav"), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(SR)
+                w.writeframes(pcm.tobytes())
+            screenshot(hwnd, f"{name}.png")
 
         def drain(duration):
             """Consume (discard) audio for `duration` seconds, keeping the queue fresh."""
             end = time.time() + duration
             while time.time() < end:
-                rec.record(numframes=FRAME)
+                ring.append(rec.record(numframes=FRAME))
 
         def wait_bite(timeout):
             """Listen until splash or timeout. Returns True on bite."""
@@ -196,6 +243,7 @@ def main():
                 if stop["flag"]:
                     return None
                 data = rec.record(numframes=FRAME).flatten()
+                ring.append(data)
                 hf, mf = band_energies(data)
                 if len(baseline_hf) > 40:
                     bl_hf = float(np.median(baseline_hf))
@@ -213,6 +261,15 @@ def main():
             return False
 
         while not stop["flag"]:
+            # periodic maintenance between casts (channel is down here)
+            now = time.time()
+            if now >= next_lure:
+                apply_lure(hwnd)
+                next_lure = now + LURE_INTERVAL
+                drain(0.5)
+            if now >= next_afk:
+                anti_afk(hwnd)
+                next_afk = time.time() + random.uniform(AFK_MIN, AFK_MAX)
             # ensure a cast (channel bar) is active; PostMessage: no focus needed
             if not cast_bar_active(hwnd):
                 for attempt in range(3):
@@ -237,6 +294,7 @@ def main():
                     screenshot(hwnd, f"catch_{catches:03d}.png")
             else:
                 log(f"[{time.time()-t0:7.1f}s] timeout, recast")
+                dump_timeout_evidence()
             drain(0.3)
 
     log(f"stopped. total catches: {catches}")
