@@ -28,9 +28,9 @@ import keyboard
 
 SR = 22050
 FRAME = 1024          # ~46ms
-HF_ABS = 0.055      # quiet-bite floor in 3-10kHz band
+HF_ABS = 0.02      # quiet-bite floor in 3-10kHz band
 HF_REL = 5.0
-MF_ABS = 0.15       # bite splash dominates 800-3000Hz; music stays < 0.09
+MF_ABS = 0.05       # bite splash dominates 800-3000Hz; music stays < 0.09
 MF_REL = 5.0
 CAST_TIMEOUT = 31.0   # max wait for a bite (channel 30s)
 REEL_SETTLE = 2.5     # pause after reeling before recast
@@ -39,7 +39,9 @@ LURE_INTERVAL = 600.0   # nightcrawlers last 10 min; re-apply when expired
 AFK_MIN, AFK_MAX = 720.0, 1080.0  # anti-AFK jump every 12-18 min
 if getattr(sys, "frozen", False):
     _BASE = Path(sys.executable).parent
-    _DATA = Path(r"F:\project\autofish\autofish_data")  # keep all runtime data in the project
+    # prefer the project data dir on this machine; fall back to exe-local data
+    _proj = Path(r"F:\project\autofish\autofish_data")
+    _DATA = _proj if Path(r"F:\project\autofish").is_dir() else _BASE / "autofish_data"
 else:
     _BASE = Path(__file__).parent
     _DATA = _BASE / "autofish_data"
@@ -197,19 +199,41 @@ def band_energies(x):
     mf = float(np.sqrt(np.mean(spec[MF_MASK] ** 2)))
     return hf, mf
 
+def pick_loopback_mic():
+    """Pick the playback device that actually has audio (default device may be wrong)."""
+    best, best_rms, best_name = None, -1.0, None
+    for spk in sc.all_speakers():
+        try:
+            mic = sc.get_microphone(spk.name, include_loopback=True)
+            with mic.recorder(samplerate=SR, channels=1) as rec:
+                d = rec.record(numframes=int(SR * 0.4)).flatten()
+            rms = float(np.sqrt(np.mean(d ** 2)))
+        except Exception as e:
+            log(f"audio device probe failed: {spk.name} ({e})")
+            continue
+        log(f"audio device: {spk.name} rms={rms:.5f}")
+        if rms > best_rms:
+            best, best_rms, best_name = mic, rms, spk.name
+    assert best is not None, "no usable audio device"
+    if best_rms < 1e-4:
+        log("WARNING: all audio devices look silent - game sound may be off!")
+    log(f"using audio device: {best_name}")
+    return best
+
 def main():
     hwnd = find_game_hwnd()
     assert hwnd, "game window not found"
     log(f"game hwnd={hwnd}")
+    chat_command(hwnd, "/console Sound_EnableSoundWhenGameIsInBG 1")
+    time.sleep(0.5)
 
-    spk = sc.default_speaker()
-    mic = sc.get_microphone(spk.name, include_loopback=True)
+    mic = pick_loopback_mic()
     baseline_hf = deque(maxlen=110)  # ~5s of frames
     baseline_mf = deque(maxlen=110)
     catches = 0
     casts = 0
     t0 = time.time()
-    next_lure = t0 + LURE_INTERVAL  # don't overwrite a fresh buff at startup
+    next_lure = t0 + 8.0  # apply lure soon after start, then every LURE_INTERVAL
     next_afk = t0 + random.uniform(AFK_MIN, AFK_MAX)
     stop = {"flag": False}
     keyboard.on_press_key("f12", lambda e: stop.__setitem__("flag", True))
