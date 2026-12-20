@@ -363,7 +363,8 @@ def main():
                     lure_applied_at = time.time()
                     next_lure = now + LURE_INTERVAL
                 else:
-                    next_lure = now + 60.0  # maybe out of worms; retry soon
+                    next_lure = float("inf")  # out of worms: stop trying this session
+                    log("no nightcrawlers - lure disabled, fishing on without it")
                 drain(0.5)
             if lure_applied_at and now >= lure_log_at:
                 lure_log_at = now + 60.0
