@@ -28,15 +28,16 @@ import keyboard
 
 SR = 22050
 FRAME = 1024          # ~46ms
-HF_ABS = 0.02      # quiet-bite floor in 3-10kHz band
-HF_REL = 5.0
-MF_ABS = 0.05       # bite splash dominates 800-3000Hz; music stays < 0.09
-MF_REL = 5.0
+HF_ABS = 0.035      # quiet-bite floor in 3-10kHz band
+HF_REL = 4.0
+MF_ABS = 0.12       # bite splash dominates 800-3000Hz; music stays < 0.09
+MF_REL = 4.0
+CONFIRM_FRAMES = 3  # splash must persist ~140ms; clicks are 1 frame
 CAST_TIMEOUT = 31.0   # max wait for a bite (channel 30s)
 REEL_SETTLE = 2.5     # pause after reeling before recast
 GAME_TITLE = "魔兽世界"
 LURE_INTERVAL = 600.0   # nightcrawlers last 10 min; re-apply when expired
-AFK_MIN, AFK_MAX = 720.0, 1080.0  # anti-AFK jump every 12-18 min
+AFK_MIN, AFK_MAX = 270.0, 330.0  # anti-AFK jump every ~5 min
 if getattr(sys, "frozen", False):
     _BASE = Path(sys.executable).parent
     # prefer the project data dir on this machine; fall back to exe-local data
@@ -242,16 +243,19 @@ def main():
         rec.record(numframes=SR)  # warm-up
         ring = deque(maxlen=int(35 * SR / FRAME))  # last ~35s of audio
 
-        def dump_timeout_evidence():
+        def dump_wav(name):
             import wave
             data = np.concatenate([np.asarray(a).flatten() for a in ring])
             pcm = np.int16(np.clip(data / (np.abs(data).max() + 1e-9), -1, 1) * 32767)
-            name = f"timeout_{time.strftime('%H%M%S')}"
             with wave.open(str(SHOT_DIR / f"{name}.wav"), "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(SR)
                 w.writeframes(pcm.tobytes())
+
+        def dump_timeout_evidence():
+            name = f"timeout_{time.strftime('%H%M%S')}"
+            dump_wav(name)
             screenshot(hwnd, f"{name}.png")
 
         def drain(duration):
@@ -261,8 +265,10 @@ def main():
                 ring.append(rec.record(numframes=FRAME))
 
         def wait_bite(timeout):
-            """Listen until splash or timeout. Returns True on bite."""
+            """Listen until splash or timeout. Returns True on bite.
+            Requires HF+MF together for several consecutive frames."""
             deadline = time.time() + timeout
+            confirm = 0
             while time.time() < deadline:
                 if stop["flag"]:
                     return None
@@ -274,10 +280,15 @@ def main():
                     bl_mf = float(np.median(baseline_mf))
                     hit_hf = hf > HF_ABS and hf > bl_hf * HF_REL
                     hit_mf = mf > MF_ABS and mf > bl_mf * MF_REL
-                    if hit_hf or hit_mf:
-                        log(f"[{time.time()-t0:7.1f}s] SPLASH hf={hf:.3f}/{bl_hf:.4f} "
-                            f"mf={mf:.3f}/{bl_mf:.4f} via={'hf' if hit_hf else 'mf'}")
-                        return True
+                    if hit_hf and hit_mf:
+                        confirm += 1
+                        if confirm >= CONFIRM_FRAMES:
+                            log(f"[{time.time()-t0:7.1f}s] SPLASH hf={hf:.3f}/{bl_hf:.4f} "
+                                f"mf={mf:.3f}/{bl_mf:.4f} conf={confirm}")
+                            return True
+                        continue  # don't feed splash frames into the baseline
+                    else:
+                        confirm = 0
                 else:
                     bl_hf = bl_mf = 1e9
                 baseline_hf.append(min(hf, bl_hf * 2 if baseline_hf else hf))
@@ -310,6 +321,7 @@ def main():
             if hit is None:
                 break
             if hit:
+                dump_wav(f"reel_{time.strftime('%H%M%S')}")  # evidence if this was a false reel
                 press_0(hwnd)  # reel
                 catches += 1
                 log(f"[{time.time()-t0:7.1f}s] reeled, total={catches}")
