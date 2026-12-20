@@ -98,6 +98,18 @@ def press_key(hwnd, vk, scan, hold=0.05):
     user32.PostMessageW(hwnd, 0x0101, vk, (scan << 16) | 1 | 0xC0000000)
     time.sleep(0.05)
 
+def click_world(hwnd, fx=0.5, fy=0.55):
+    """Left-click a neutral world spot to clear any focused text box."""
+    r = W.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    x = int((r.right - r.left) * fx)
+    y = int((r.bottom - r.top) * fy)
+    lp = (y << 16) | x
+    user32.PostMessageW(hwnd, 0x0201, 1, lp)  # WM_LBUTTONDOWN
+    time.sleep(0.05)
+    user32.PostMessageW(hwnd, 0x0202, 0, lp)  # WM_LBUTTONUP
+    time.sleep(0.2)
+
 def press_0(hwnd):
     press_key(hwnd, 0x30, 0x0B)
 
@@ -350,7 +362,8 @@ def main():
                         break
                     log(f"[{time.time()-t0:7.1f}s] cast not detected, retry {attempt+1}/3")
             if not cast_bar_active(hwnd):
-                log(f"[{time.time()-t0:7.1f}s] no channel, wait and retry")
+                log(f"[{time.time()-t0:7.1f}s] no channel, click world to clear focus, wait and retry")
+                click_world(hwnd)
                 drain(5.0)
                 continue
             baseline_hf.clear()
